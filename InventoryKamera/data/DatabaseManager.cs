@@ -390,10 +390,11 @@ namespace InventoryKamera
 
                                 foreach (var element in playerElements)
                                 {
-                                    var elementSkill = skills.FirstOrDefault(entry => entry["skillIcon"].ToString().Contains($"Player{element.Key}") && !entry.ContainsKey("costElemType"));
-                                    
-
-                                    if (elementSkill == null) continue;
+                                    var elementSkill = skills
+                                        .Where(entry => entry["skillIcon"].ToString().Contains($"Player{element.Key}"))
+                                        .FirstOrDefault(entry => !entry.ContainsKey("costElemType") || entry["costElemType"]?.ToString() is "None");
+                                    if (elementSkill == null) 
+                                        continue;
 
                                     skill = Mappings[elementSkill["nameTextMapHash"].ToString()].ToString();
 
