@@ -1,6 +1,7 @@
 ﻿using Accord.Imaging;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
@@ -18,6 +19,7 @@ namespace InventoryKamera
 		{
 			inventoryPage = InventoryPage.Artifacts;
             SortByLevel = Properties.Settings.Default.MinimumArtifactLevel > 0;
+            SortByObtained = Properties.Settings.Default.SortByObtained;
         }
 
         public void ScanArtifacts(int count = 0)
@@ -25,8 +27,14 @@ namespace InventoryKamera
 			// Get Max artifacts from screen
 			int artifactCount = count == 0 ? ScanItemCount() : count;
 			int page = 1;
-			var (rectangles, cols, rows) = GetPageOfItems(page);
+
+            SetSort();
+            ClearFilters();
+
+            var (rectangles, cols, rows) = GetPageOfItems(page);
 			int fullPage = cols * rows;
+			// lowers the artifact count if user is scanning in recently obtained pages
+			artifactCount = (SortByObtained * fullPage <= artifactCount && SortByObtained > 0) ? SortByObtained * fullPage : artifactCount;
 			int totalRows = (int)Math.Ceiling(artifactCount / (decimal)cols);
 			int cardsQueued = 0;
 			int rowsQueued = 0;
@@ -36,7 +44,7 @@ namespace InventoryKamera
 
 			Logger.Info("Found {0} for artifact count.", artifactCount);
 
-			ClearFilters();
+
 
 			//if (SortByLevel)
 			//{
@@ -132,8 +140,9 @@ namespace InventoryKamera
 						Navigation.sim.Mouse.VerticalScroll(-1);
 						Navigation.Wait(1);
 					}
-                    // Scroll back one to keep it from getting too crazy
-                    if (page % 12 == 0)
+					// Scroll back one to keep it from getting too crazy
+					var rollbackPeriod = Navigation.IsNormal ? 9 : 3;
+                    if (page % rollbackPeriod == 0)
                     {
 						Logger.Debug("Scrolled back one");
 						Navigation.sim.Mouse.VerticalScroll(1);
@@ -161,22 +170,51 @@ namespace InventoryKamera
 				{
 					Navigation.ClearArtifactFilters();
 				}
+                Navigation.SystemWait(Navigation.Speed.Slow);
+            }
+        }
+
+		private void SetSort()
+		{
+			using (var x = Navigation.CaptureRegion(
+                x: (int)( 0.6250 * Navigation.GetWidth()),
+                y: (int)((Navigation.IsNormal ? 0.1111 : 0.1000) * Navigation.GetHeight()),
+                width: (int)( 0.0375 * Navigation.GetWidth()),
+                height: (int)(0.0347 * Navigation.GetHeight())))
+            {
+				//Navigation.DisplayBitmap(x);	
+                Color sortObtainedTrue = Color.FromArgb(255, 224, 198, 147);
+                Color sortObtainedStatus = x.GetPixel((int)x.Width / 2,(int) x.Height / 2);
+                var sortObtained = GenshinProcesor.CompareColors(sortObtainedTrue, sortObtainedStatus);
+				if( SortByObtained > 0 ^ sortObtained)
+				{
+					Navigation.ChangeArtifactSortObtained();
+				}
+                Navigation.SystemWait(Navigation.Speed.Slow);
             }
         }
 
         public async void QueueScan(int id)
 		{
 			var card = GetItemCard();
-            Bitmap name, gearSlot, mainStat, subStats, level, equipped, locked;
+            Bitmap name, gearSlot, mainStat, subStats, level, equipped, locked, sanctify;
+			bool _sanctify;
 
 			name = GetItemNameBitmap(card);
-			locked = GetLockedBitmap(card);
 			equipped = GetEquippedBitmap(card);
 			gearSlot = GetGearSlotBitmap(card);
 			mainStat = GetMainStatBitmap(card);
-			level = GetLevelBitmap(card);
-			subStats = GetSubstatsBitmap(card);
 
+			sanctify = GetSanctifyBitmap(card);
+            // Check for lock color
+            Color sanctifiedColor = Color.FromArgb(255, 220, 192, 255); // Dark area around red lock
+            Color sanctifyStatus = sanctify.GetPixel(10, 10);
+            _sanctify = GenshinProcesor.CompareColors(sanctifiedColor, sanctifyStatus);
+
+            // may change because of sanctifying
+            locked = GetLockedBitmap(card, _sanctify);
+            level = GetLevelBitmap(card, _sanctify);
+            subStats = GetSubstatsBitmap(card, _sanctify);
 
 			//Navigation.DisplayBitmap(name);
 			//Navigation.DisplayBitmap(locked);
@@ -184,9 +222,10 @@ namespace InventoryKamera
 			//Navigation.DisplayBitmap(mainStat);
 			//Navigation.DisplayBitmap(subStats);
 			//Navigation.DisplayBitmap(level);
+			//Navigation.DisplayBitmap(sanctify);
 
-			// Separate to all pieces of artifact and add to pics
-			List<Bitmap> artifactImages = new List<Bitmap>
+            // Separate to all pieces of artifact and add to pics
+            List<Bitmap> artifactImages = new List<Bitmap>
 			{
 				name, //0
 				gearSlot,
@@ -194,8 +233,9 @@ namespace InventoryKamera
 				level,
 				subStats,
 				equipped, //5
-				locked, 
-				card
+				locked,
+                sanctify,
+                card
 			};
 
             bool belowRarity = GetRarity(name) < Properties.Settings.Default.MinimumArtifactRarity;
@@ -211,13 +251,17 @@ namespace InventoryKamera
             InventoryKamera.workerQueue.Enqueue(new OCRImageCollection(artifactImages, "artifact", id));
         }
 
-        private Bitmap GetSubstatsBitmap(Bitmap card)
+        private Bitmap GetSubstatsBitmap(Bitmap card, bool isSanctified = false)
         {
+			double baseY = Navigation.IsNormal ? 0.4216 : 0.3682;
+			double sanctifiedShift = Navigation.IsNormal ? 0.0520 : 0.0471;
+            double yShift = isSanctified ? sanctifiedShift : 0.0;
+
             return GenshinProcesor.CopyBitmap(card,new Rectangle(
-				x:(int)(card.Width * 0.0911),
-				y:(int)(card.Height * (Navigation.IsNormal ? 0.4216 : 0.3682)),
-				width:(int)(card.Width * 0.8097),
-				height:(int)(card.Height * (Navigation.IsNormal ? 0.1841 : 0.1573))));
+				x:(int)(card.Width * 0.0605),
+				y:(int)(card.Height * (baseY + yShift)),
+				width:(int)(card.Width * 0.8297),
+				height:(int)(card.Height * (Navigation.IsNormal ? 0.2301 : 0.1573))));
         }
 
         private Bitmap GetMainStatBitmap(Bitmap card)
@@ -229,13 +273,26 @@ namespace InventoryKamera
 				height: (int)(card.Height * (Navigation.IsNormal ? 0.0416 : 0.0416))));
         }
 
-        private Bitmap GetLevelBitmap(Bitmap card)
+        private Bitmap GetLevelBitmap(Bitmap card, bool isSanctified = false)
         {
+            double baseY = Navigation.IsNormal ? 0.3634 : 0.3197;
+            double sanctifiedShift = Navigation.IsNormal ? 0.0520 : 0.0465;
+            double yShift = isSanctified ? sanctifiedShift : 0.0;
+
             return GenshinProcesor.CopyBitmap(card, new Rectangle(
                 x: (int)(card.Width * 0.0506),
-                y: (int)(card.Height * (Navigation.IsNormal ? 0.3634 : 0.3197)),
+                y: (int)(card.Height * (baseY + yShift)),
                 width: (int)(card.Width * 0.1417),
                 height: (int)(card.Height * (Navigation.IsNormal ? 0.0416 : 0.0347))));
+        }
+
+        private Bitmap GetSanctifyBitmap(Bitmap card)
+        {
+            return GenshinProcesor.CopyBitmap(card, new Rectangle(
+                x: (int)(card.Width * 0.0),
+                y: (int)(card.Height * (Navigation.IsNormal ? 0.3333 : 0.2941)),
+                width: (int)(card.Width * 0.0606),
+                height: (int)(card.Height * (Navigation.IsNormal ? 0.0526 : 0.0470))));
         }
 
         private Bitmap GetGearSlotBitmap(Bitmap card)
@@ -255,7 +312,8 @@ namespace InventoryKamera
 			string setName = null;
 			string equippedCharacter = null;
 			List<SubStat> subStats = new List<SubStat>();
-			int rarity = 0;
+            List<SubStat> unactivatedSubStats = new List<SubStat>();
+            int rarity = 0;
 			int level = 0;
 			bool _lock = false;
 
@@ -281,7 +339,7 @@ namespace InventoryKamera
 				var taskGear  = Task.Run(() => gearSlot = ScanArtifactGearSlot(bm[a_gearSlot]));
 				var taskMain  = taskGear.ContinueWith( (antecedent) => mainStat = ScanArtifactMainStat(bm[a_mainStat], antecedent.Result));
 				var taskLevel = Task.Run(() => level = ScanArtifactLevel(bm[a_level]));
-				var taskSubs  = Task.Run(() => subStats = ScanArtifactSubStats(bm[a_subStats]));
+				var taskSubs  = Task.Run(() => (subStats, unactivatedSubStats) = ScanArtifactSubStats(bm[a_subStats]));
 				var taskEquip = Task.Run(() => equippedCharacter = ScanArtifactEquippedCharacter(bm[a_equippedCharacter]));
 				var taskName = Task.Run(() => setName = ScanArtifactSet(bm[a_name]));
 
@@ -297,7 +355,7 @@ namespace InventoryKamera
 
 				await Task.WhenAll(tasks.ToArray());
 			}
-			return new Artifact(setName, rarity, level, gearSlot, mainStat, subStats, equippedCharacter, id, _lock);
+			return new Artifact(setName, rarity, level, gearSlot, mainStat, subStats, unactivatedSubStats, equippedCharacter, id, _lock);
 		}
 
 		private static int GetRarity(Bitmap bm)
@@ -417,32 +475,42 @@ namespace InventoryKamera
 			return int.TryParse(text, out int level) ? level : -1;
 		}
 
-		private static List<SubStat> ScanArtifactSubStats(Bitmap artifactImage)
+		private static (List<SubStat> active, List<SubStat> unactivated) ScanArtifactSubStats(Bitmap artifactImage)
         {
             Bitmap bm = (Bitmap)artifactImage.Clone();
 			List<string> lines = new List<string>();
 			List<SubStat> substats = new List<SubStat>();
+			List<SubStat> unactivated = new List<SubStat>();
 			string text;
             GenshinProcesor.SetBrightness(-30, ref bm);
             GenshinProcesor.SetContrast(85, ref bm);
+			bool hasUnactivated = false;
 			using (var n = GenshinProcesor.ConvertToGrayscale(bm))
 			{
 				text = GenshinProcesor.AnalyzeText(n, Tesseract.PageSegMode.Auto).ToLower();
 			}
 
+			if(text.Contains("(unactivated)"))
+			{
+				hasUnactivated = true;
+			}
+
             lines = new List<string>(text.Split('\n'));
             lines.RemoveAll(line => string.IsNullOrWhiteSpace(line));
 
-            var index = lines.FindIndex(line => line.Contains(":") || line.Contains("piece") || line.Contains("set") || line.Contains("2-"));
+            var index = lines.FindIndex(line =>
+				Regex.IsMatch(line, @"(piece|set|2-)") ||
+				Regex.IsMatch(line.Trim(), @"^[A-Za-z\s]+:$")
+			);
             if (index >= 0)
-            {
-                lines.RemoveRange(index, lines.Count - index);
-            }
+			{
+				lines.RemoveRange(index, lines.Count - index);
+			}
 
             bm.Dispose();
-            for (int i = 0; i < lines.Count; i++)
-            {
-                var line = Regex.Replace(lines[i], @"(?:^[^a-zA-Z]*)", string.Empty).Replace(" ", string.Empty);
+			for (int i = 0; i < lines.Count; i++)
+			{
+				var line = Regex.Replace(lines[i], @"(?:^[^a-zA-Z]*)", string.Empty).Replace(" ", string.Empty);
 
 				if (line.Any(char.IsDigit))
 				{
@@ -480,8 +548,22 @@ namespace InventoryKamera
 
 					substats.Insert(i, substat);
 				}
-            }
-            return substats;
+			}
+
+			if(substats.Count == 0 )
+			{
+				Logger.Debug("Failed to obtain substats");
+			}
+
+			//if theres an unactivated substat, moves the last one (should be the only unactivated) to the unactivated list
+			if (hasUnactivated && substats.Count > 0)
+			{
+				SubStat lastSubstat = substats[substats.Count - 1];
+				unactivated.Insert(0, lastSubstat);
+				substats.Remove(lastSubstat);
+			}
+
+            return (substats, unactivated);
         }
 
         private static string ScanArtifactEquippedCharacter(Bitmap bm)

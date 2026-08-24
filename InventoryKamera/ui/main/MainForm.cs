@@ -188,6 +188,42 @@ namespace InventoryKamera
             }
         }
 
+        private void ValidateCustomName1(object sender, EventArgs e)
+        {
+            var textbox = sender as TextBox;
+            var name = textbox.Text;
+
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                if (GenshinProcesor.Characters.ContainsKey(name.ConvertToGood().ToLower()))
+                {
+                    textbox.BackColor = Color.Yellow;
+                }
+                else
+                {
+                    textbox.BackColor = Color.White;
+                }
+            }
+        }
+        private void ValidateCustomName2(object sender, EventArgs e)
+        {
+            var textbox = sender as TextBox;
+            var name = textbox.Text;
+
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                if (GenshinProcesor.Characters.ContainsKey(name.ConvertToGood().ToLower()))
+                {
+                    textbox.BackColor = Color.Yellow;
+                }
+                else
+                {
+                    textbox.BackColor = Color.White;
+                }
+            }
+        }
+
+
         private void DisplayCustomNameTooltip(object sender, EventArgs e)
         {
             var textbox = sender as TextBox;
@@ -344,17 +380,17 @@ namespace InventoryKamera
 
         private void Github_Label_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
         {
-            Process.Start("https://github.com/Andrewthe13th/Inventory_Kamera/");
+            Process.Start("https://github.com/taiwenlee/Inventory_Kamera/");
         }
 
         private void Releases_Label_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
         {
-            Process.Start("https://github.com/Andrewthe13th/Inventory_Kamera/releases");
+            Process.Start("https://github.com/taiwenlee/Inventory_Kamera/releases");
         }
 
         private void IssuesPage_Label_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
         {
-            Process.Start("https://github.com/Andrewthe13th/Inventory_Kamera/issues");
+            Process.Start("https://github.com/taiwenlee/Inventory_Kamera/issues");
         }
 
         private void FileSelectButton_Click(object sender, EventArgs e)

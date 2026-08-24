@@ -37,9 +37,10 @@ namespace InventoryKamera
 
         private readonly string NewVersion = "version.txt";
 
-        private const string commitsAPIURL = "https://gitlab.com/api/v4/projects/53216109/repository/commits";
-        private const string repoBaseURL = "https://gitlab.com/Dimbreath/AnimeGameData/-/raw/master/";
+        private const string commitsAPIURL = "https://gitlab.com/api/v4/projects/83871005/repository/commits";
+        private const string repoBaseURL = "https://gitlab.com/Dimbreath/AnimeGameData2/-/raw/main/";
         private const string TextMapEnURL = repoBaseURL + "TextMap/TextMapEN.json";
+        private const string TextMapMediumEnURL = repoBaseURL + "TextMap/TextMap_MediumEN.json";
         private const string CharactersURL = repoBaseURL + "ExcelBinOutput/AvatarExcelConfigData.json";
         private const string ConstellationsURL = repoBaseURL + "ExcelBinOutput/FetterInfoExcelConfigData.json";
         private const string TalentsURL = repoBaseURL + "ExcelBinOutput/AvatarTalentExcelConfigData.json";
@@ -86,6 +87,15 @@ namespace InventoryKamera
 
 
             LocalVersion = new Version(File.ReadAllText(ListsDir + NewVersion));
+
+
+            if (!(File.Exists(ListsDir + WeaponsJson) &&
+                File.Exists(ListsDir + ArtifactsJson) &&
+                File.Exists(ListsDir + CharactersJson) &&
+                File.Exists(ListsDir + MaterialsJson)))
+            {
+                UpdateGameData(force: true);
+            }
         }
 
         public bool UpdateAvailable()
@@ -251,10 +261,22 @@ namespace InventoryKamera
             {
                 if (!Mappings.Any())
                 {
-                    Mappings = new ConcurrentDictionary<string, string>(JObject.Parse(LoadJsonFromURLAsync(TextMapEnURL))
+                    var mapping = JObject.Parse(LoadJsonFromURLAsync(TextMapEnURL))
                         .ToObject<Dictionary<string, string>>()
                         .Where(e => !string.IsNullOrWhiteSpace(e.Value)) // Remove any mapping with empty
-                        .ToDictionary(i => i.Key, i => i.Value));
+                        .ToDictionary(i => i.Key, i => i.Value);
+
+                    var mediumMapping = JObject.Parse(LoadJsonFromURLAsync(TextMapMediumEnURL))
+                        .ToObject<Dictionary<string, string>>()
+                        .Where(e => !string.IsNullOrWhiteSpace(e.Value)) // Remove any mapping with empty
+                        .ToDictionary(i => i.Key, i => i.Value);
+
+                    foreach (var entry in mediumMapping)
+                    {
+                        mapping[entry.Key] = entry.Value; // Should be no overlap
+                    }
+
+                    Mappings = new ConcurrentDictionary<string, string>(mapping);
                 }
             }
         }
@@ -328,11 +350,14 @@ namespace InventoryKamera
 
         private UpdateStatus UpdateCharacters(bool force)
         {
-            if (force) File.Delete(ListsDir + CharactersJson);
-
             var status = UpdateStatus.Skipped;
 
-            var data = JToken.Parse(LoadJsonFromFile(CharactersJson)).ToObject<ConcurrentDictionary<string, JObject>>();
+            // Load existing data (or empty dict if file doesn't exist or force mode)
+            var data = force
+                ? new ConcurrentDictionary<string, JObject>()
+                : JToken.Parse(LoadJsonFromFile(CharactersJson)).ToObject<ConcurrentDictionary<string, JObject>>();
+
+            var newData = new ConcurrentDictionary<string, JObject>(data);
 
             try
             {
@@ -358,12 +383,16 @@ namespace InventoryKamera
                         string nameKey = nameGOOD.ToLower();
                         int characterID = (int)character["id"];
 
+                        if (characterID > 10000900) return; // Not playable characters
+
                         string const3Description = "";
+                        string const5Description = "";
                         string skill = "";
+                        string auto = "Normal Attack";
 
                         var value = new JObject();
 
-                        if (!data.ContainsKey(nameKey))
+                        if (!newData.ContainsKey(nameKey))
                         {
                             value.Add("GOOD", nameGOOD);
 
@@ -390,14 +419,14 @@ namespace InventoryKamera
 
                                 foreach (var element in playerElements)
                                 {
-                                    var elementSkill = skills.FirstOrDefault(entry => entry["skillIcon"].ToString().Contains($"Player{element.Key}") && !entry.ContainsKey("costElemType"));
-                                    
+                                    var elementSkill = skills.FirstOrDefault(entry => entry.Value<string>("skillIcon")?.Contains($"Player{element.Key}") == true && !entry.ContainsKey("costElemType"));
+
 
                                     if (elementSkill == null) continue;
 
                                     skill = Mappings[elementSkill["nameTextMapHash"].ToString()].ToString();
 
-                                    const3Description = talents.Where(entry => entry["openConfig"].ToString().Contains($"Player_{element.Key}")).ElementAt(2)["descTextMapHash"].ToString();
+                                    const3Description = talents.Where(entry => entry.Value<string>("openConfig")?.Contains($"Player_{element.Key}") == true).ElementAt(2)["descTextMapHash"].ToString();
                                     const3Description = Mappings[const3Description].ToString();
 
                                     if (const3Description.Contains(skill))
@@ -413,9 +442,17 @@ namespace InventoryKamera
                             }
                             else // Any other character that isn't traveler
                             {
-                                skill = skills.First(entry => entry["skillIcon"].ToString().Contains($"Skill_S_{name}"))["nameTextMapHash"].ToString();
-                                skill = Mappings[skill].ToString();
 
+                                var characterSkill = skills.FirstOrDefault(entry => entry.Value<string>("skillIcon")?.Contains($"Skill_S_{name}") == true);
+
+                                if (characterSkill == null)
+                                {
+                                    Logger.Debug("Skipping {0} - no skill data available", name);
+                                    return;
+                                }
+
+                                skill = characterSkill["nameTextMapHash"].ToString();
+                                skill = Mappings[skill].ToString();
 
                                 value.Add("ConstellationName", new JArray
                                 {
@@ -425,18 +462,36 @@ namespace InventoryKamera
                                 var constellationOrder = new JArray();
 
                                 // The skill/burst name is always mentioned in the constellation's description so we'll check for it
-                                const3Description = talents.Where(entry => entry["icon"].ToString().Contains(name)).ElementAt(2)["descTextMapHash"].ToString();
+                                const3Description = talents.Where(entry => entry.Value<string>("icon")?.Contains(name) == true).ElementAt(2)["descTextMapHash"].ToString();
                                 const3Description = Mappings[const3Description].ToString();
 
-                                if (const3Description.Contains(skill))
+                                if (const3Description.Contains(auto))
+                                {
+                                    constellationOrder.Add("auto");
+                                } else if (const3Description.Contains(skill))
                                 {
                                     constellationOrder.Add("skill");
-                                    constellationOrder.Add("burst");
                                 }
                                 else
                                 {
                                     constellationOrder.Add("burst");
+                                }
+
+                                // The skill/burst name is always mentioned in the constellation's description so we'll check for it
+                                const5Description = talents.Where(entry => entry.Value<string>("icon")?.Contains(name) == true).ElementAt(4)["descTextMapHash"].ToString();
+                                const5Description = Mappings[const5Description].ToString();
+
+                                if (const5Description.Contains(auto))
+                                {
+                                    constellationOrder.Add("auto");
+                                }
+                                else if (const5Description.Contains(skill))
+                                {
                                     constellationOrder.Add("skill");
+                                }
+                                else
+                                {
+                                    constellationOrder.Add("burst");
                                 }
 
                                 value.Add("ConstellationOrder", constellationOrder);
@@ -455,7 +510,7 @@ namespace InventoryKamera
 
                             value.Add("WeaponType", (int)weaponType);
 
-                            if (data.TryAdd(nameKey, value)) status = UpdateStatus.Success;
+                            if (newData.TryAdd(nameKey, value)) status = UpdateStatus.Success;
                         }
                     }
                     catch (Exception ex)
@@ -492,21 +547,87 @@ namespace InventoryKamera
             {
                 Logger.Warn(ex);
                 status = UpdateStatus.Fail;
-            }            
+            }
 
+            // Validate the new data before saving
             if (status == UpdateStatus.Success)
-                SaveJsonToFile(JsonConvert.SerializeObject(new SortedDictionary<string, JObject>(data)), CharactersJson);
+            {
+                if (ValidateCharacterData(newData))
+                {
+                    Logger.Info("Character data validation passed. Saving {0} characters.", newData.Count);
+                    SaveJsonToFile(JsonConvert.SerializeObject(new SortedDictionary<string, JObject>(newData)), CharactersJson);
+                }
+                else
+                {
+                    Logger.Error("Character data validation failed. Keeping existing data.");
+                    status = UpdateStatus.Fail;
+                }
+            }
 
             return status;
         }
 
+        private bool ValidateCharacterData(ConcurrentDictionary<string, JObject> data)
+        {
+            // Sanity checks to prevent saving corrupt/empty data
+            if (data == null || data.Count == 0)
+            {
+                Logger.Error("Validation failed: Character data is null or empty");
+                return false;
+            }
+
+            // Expect at least 50 characters (as of 6.5.0 there are 90+)
+            if (data.Count < 50)
+            {
+                Logger.Error("Validation failed: Only {0} characters found (expected at least 50)", data.Count);
+                return false;
+            }
+
+            // Check that critical characters exist (sanity check for complete data)
+            string[] criticalCharacters = { "traveler", "amber", "kaeya", "lisa" };
+            foreach (var charKey in criticalCharacters)
+            {
+                if (!data.ContainsKey(charKey))
+                {
+                    Logger.Error("Validation failed: Missing critical character '{0}'", charKey);
+                    return false;
+                }
+            }
+
+            // Validate structure of a sample character
+            foreach (var kvp in data.Take(5))
+            {
+                var charData = kvp.Value;
+                if (!charData.ContainsKey("GOOD") ||
+                    !charData.ContainsKey("Element") ||
+                    !charData.ContainsKey("WeaponType"))
+                {
+                    Logger.Error("Validation failed: Character '{0}' missing required fields", kvp.Key);
+                    return false;
+                }
+
+                // Check ConstellationOrder exists (except for traveler which has element-specific)
+                if (kvp.Key != "traveler" && !charData.ContainsKey("ConstellationOrder"))
+                {
+                    Logger.Error("Validation failed: Character '{0}' missing ConstellationOrder", kvp.Key);
+                    return false;
+                }
+            }
+
+            Logger.Debug("Character data validation passed: {0} characters, all checks OK", data.Count);
+            return true;
+        }
+
         private UpdateStatus UpdateArtifacts(bool force)
         {
-            if (force) File.Delete(ListsDir + ArtifactsJson);
-
             var status = UpdateStatus.Skipped;
 
-            var data = JToken.Parse(LoadJsonFromFile(ArtifactsJson)).ToObject<ConcurrentDictionary<string, JObject>>();
+            // Load existing data (or empty dict if file doesn't exist or force mode)
+            var data = force
+                ? new ConcurrentDictionary<string, JObject>()
+                : JToken.Parse(LoadJsonFromFile(ArtifactsJson)).ToObject<ConcurrentDictionary<string, JObject>>();
+
+            var newData = new ConcurrentDictionary<string, JObject>(data);
 
             var artifactDisplays = JArray.Parse(LoadJsonFromURLAsync(ArtifactsDisplayItemURL)).ToObject<List<JObject>>();
             artifactDisplays.RemoveAll(a => a.TryGetValue("icon", out var icon) && !icon.ToString().Contains("RelicIcon"));
@@ -527,7 +648,7 @@ namespace InventoryKamera
                         var setNameNormalized = setName;
                         var setID = (int)artifactDisplay["param"];
 
-                        if (!data.ContainsKey(setNameKey))
+                        if (!newData.ContainsKey(setNameKey))
                         {
                             foreach (var set in codex)
                             {
@@ -569,7 +690,7 @@ namespace InventoryKamera
                                     { "normalizedName", setNameGOOD.ToLower() },
                                     { "artifacts", artifacts }
                                 };
-                                if (data.TryAdd(setNameKey, value) && status != UpdateStatus.Fail) status = UpdateStatus.Success;
+                                if (newData.TryAdd(setNameKey, value) && status != UpdateStatus.Fail) status = UpdateStatus.Success;
                             }
                         }
                     }
@@ -582,19 +703,76 @@ namespace InventoryKamera
                 }
             });
 
+            // Validate the new data before saving
             if (status == UpdateStatus.Success)
-                SaveJsonToFile(JsonConvert.SerializeObject(new SortedDictionary<string, JObject>(data)), ArtifactsJson);
+            {
+                if (ValidateArtifactData(newData))
+                {
+                    Logger.Info("Artifact data validation passed. Saving {0} artifact sets.", newData.Count);
+                    SaveJsonToFile(JsonConvert.SerializeObject(new SortedDictionary<string, JObject>(newData)), ArtifactsJson);
+                }
+                else
+                {
+                    Logger.Error("Artifact data validation failed. Keeping existing data.");
+                    status = UpdateStatus.Fail;
+                }
+            }
 
             return status;
         }
 
+        private bool ValidateArtifactData(ConcurrentDictionary<string, JObject> data)
+        {
+            if (data == null || data.Count == 0)
+            {
+                Logger.Error("Validation failed: Artifact data is null or empty");
+                return false;
+            }
+
+            // Expect at least 30 artifact sets (as of 6.5.0 there are 40+)
+            if (data.Count < 30)
+            {
+                Logger.Error("Validation failed: Only {0} artifact sets found (expected at least 30)", data.Count);
+                return false;
+            }
+
+            // Check that critical artifact sets exist
+            string[] criticalSets = { "gladiatorsfinale", "wandererstroupe", "noblesseoblige" };
+            foreach (var setKey in criticalSets)
+            {
+                if (!data.ContainsKey(setKey))
+                {
+                    Logger.Error("Validation failed: Missing critical artifact set '{0}'", setKey);
+                    return false;
+                }
+            }
+
+            // Validate structure of a sample set
+            foreach (var kvp in data.Take(3))
+            {
+                var setData = kvp.Value;
+                if (!setData.ContainsKey("GOOD") ||
+                    !setData.ContainsKey("artifacts"))
+                {
+                    Logger.Error("Validation failed: Artifact set '{0}' missing required fields", kvp.Key);
+                    return false;
+                }
+            }
+
+            Logger.Debug("Artifact data validation passed: {0} sets, all checks OK", data.Count);
+            return true;
+        }
+
         private UpdateStatus UpdateWeapons(bool force)
         {
-            if (force) File.Delete(ListsDir + WeaponsJson);
-
             var status = UpdateStatus.Skipped;
 
-            var data = JToken.Parse(LoadJsonFromFile(WeaponsJson)).ToObject<ConcurrentDictionary<string, string>>();
+            // Load existing data (or empty dict if file doesn't exist or force mode)
+            var data = force
+                ? new ConcurrentDictionary<string, string>()
+                : JToken.Parse(LoadJsonFromFile(WeaponsJson)).ToObject<ConcurrentDictionary<string, string>>();
+
+            var newData = new ConcurrentDictionary<string, string>(data);
 
             try
             {
@@ -611,7 +789,7 @@ namespace InventoryKamera
                             string nameGOOD = Regex.Replace(PascalCase, @"[\W]", string.Empty);              // DullBlade
                             string nameKey = nameGOOD.ToLower();                                             // dullblade
 
-                            if (!data.TryAdd(nameKey, nameGOOD)) status = UpdateStatus.Success;
+                            if (newData.TryAdd(nameKey, nameGOOD)) status = UpdateStatus.Success;
                         }
                         else Logger.Warn("Weapon hash {0} not found in Mappings. It's likely unreleased.", weapon["nameTextMapHash"].ToString());
                     }
@@ -624,16 +802,56 @@ namespace InventoryKamera
                 status = UpdateStatus.Fail;
             }
 
+            // Validate the new data before saving
             if (status == UpdateStatus.Success)
-                SaveJsonToFile(JsonConvert.SerializeObject(new SortedDictionary<string, string>(data)), WeaponsJson);
+            {
+                if (ValidateWeaponData(newData))
+                {
+                    Logger.Info("Weapon data validation passed. Saving {0} weapons.", newData.Count);
+                    SaveJsonToFile(JsonConvert.SerializeObject(new SortedDictionary<string, string>(newData)), WeaponsJson);
+                }
+                else
+                {
+                    Logger.Error("Weapon data validation failed. Keeping existing data.");
+                    status = UpdateStatus.Fail;
+                }
+            }
 
             return status;
         }
 
+        private bool ValidateWeaponData(ConcurrentDictionary<string, string> data)
+        {
+            if (data == null || data.Count == 0)
+            {
+                Logger.Error("Validation failed: Weapon data is null or empty");
+                return false;
+            }
+
+            // Expect at least 100 weapons (as of 6.5.0 there are 150+)
+            if (data.Count < 100)
+            {
+                Logger.Error("Validation failed: Only {0} weapons found (expected at least 100)", data.Count);
+                return false;
+            }
+
+            // Check that critical weapons exist
+            string[] criticalWeapons = { "dullblade", "silversword", "beginnersprotector" };
+            foreach (var weaponKey in criticalWeapons)
+            {
+                if (!data.ContainsKey(weaponKey))
+                {
+                    Logger.Error("Validation failed: Missing critical weapon '{0}'", weaponKey);
+                    return false;
+                }
+            }
+
+            Logger.Debug("Weapon data validation passed: {0} weapons, all checks OK", data.Count);
+            return true;
+        }
+
         private UpdateStatus UpdateMaterials(bool force)
         {
-            if (force) File.Delete(ListsDir + MaterialsJson);
-
             var status = UpdateStatus.Skipped;
 
             var materialCategories = new List<string>
@@ -646,7 +864,12 @@ namespace InventoryKamera
                 "MATERIAL_WEAPON_EXP_STONE",
             };
 
-            var data = JToken.Parse(LoadJsonFromFile(MaterialsJson)).ToObject<ConcurrentDictionary<string, string>>();
+            // Load existing data (or empty dict if file doesn't exist or force mode)
+            var data = force
+                ? new ConcurrentDictionary<string, string>()
+                : JToken.Parse(LoadJsonFromFile(MaterialsJson)).ToObject<ConcurrentDictionary<string, string>>();
+
+            var newData = new ConcurrentDictionary<string, string>(data);
 
             var materials = JArray.Parse(LoadJsonFromURLAsync(MaterialsURL)).ToObject<List<JObject>>();
             materials.RemoveAll(material => !(material.TryGetValue("materialType", out var materialType) && materialCategories.Contains(materialType.ToString())));
@@ -662,7 +885,7 @@ namespace InventoryKamera
                         var nameGood = Regex.Replace(PascalCase, @"[\W]", string.Empty);
                         var nameKey = nameGood.ToLower();
 
-                        if (data.TryAdd(nameKey, nameGood) && status != UpdateStatus.Fail) status = UpdateStatus.Success;
+                        if (newData.TryAdd(nameKey, nameGood) && status != UpdateStatus.Fail) status = UpdateStatus.Success;
                     }
                     else
                     {
@@ -672,10 +895,41 @@ namespace InventoryKamera
                 catch (Exception ex) { Logger.Warn(ex); }
             });
 
+            // Validate the new data before saving
             if (status == UpdateStatus.Success)
-                SaveJsonToFile(JsonConvert.SerializeObject(new SortedDictionary<string, string>(data)), MaterialsJson);
+            {
+                if (ValidateMaterialData(newData))
+                {
+                    Logger.Info("Material data validation passed. Saving {0} materials.", newData.Count);
+                    SaveJsonToFile(JsonConvert.SerializeObject(new SortedDictionary<string, string>(newData)), MaterialsJson);
+                }
+                else
+                {
+                    Logger.Error("Material data validation failed. Keeping existing data.");
+                    status = UpdateStatus.Fail;
+                }
+            }
 
             return status;
+        }
+
+        private bool ValidateMaterialData(ConcurrentDictionary<string, string> data)
+        {
+            if (data == null || data.Count == 0)
+            {
+                Logger.Error("Validation failed: Material data is null or empty");
+                return false;
+            }
+
+            // Expect at least 50 materials (as of 6.5.0 there are 100+)
+            if (data.Count < 50)
+            {
+                Logger.Error("Validation failed: Only {0} materials found (expected at least 50)", data.Count);
+                return false;
+            }
+
+            Logger.Debug("Material data validation passed: {0} materials, all checks OK", data.Count);
+            return true;
         }
 
         private string FetchHTML(string url)

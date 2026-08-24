@@ -9,13 +9,21 @@ using System.Text.RegularExpressions;
 
 namespace InventoryKamera
 {
-    public static class CharacterScraper
+    internal class CharacterScraper
 	{
 		private static NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 
-		public static void ScanCharacters(ref List<Character> Characters)
+		protected int NumOfCharToScan;
+
+        public CharacterScraper()
+		{
+			NumOfCharToScan = Properties.Settings.Default.NumOfCharToScan;
+		}
+
+		public void ScanCharacters(ref List<Character> Characters)
 		{
 			int viewed = 0;
+			int counter = 0;
 			string first = null;
 			HashSet<string> scanned = new HashSet<string>();
 
@@ -24,36 +32,40 @@ namespace InventoryKamera
 			while (true)
 			{
 				var character = ScanCharacter(first);
-				if (Characters.Count > 0 && character.NameGOOD == Characters.ElementAt(0).NameGOOD) break;
-				if (character.IsValid())
+				if(character.NameGOOD != "manequin")
 				{
-                    if (!scanned.Contains(character.NameGOOD))
-					{
-						Characters.Add(character);
-						UserInterface.IncrementCharacterCount();
-						Logger.Info("Scanned {0} successfully", character.NameGOOD);
-						if (Characters.Count == 1) first = character.NameGOOD;
-					}
-					else
+                    if (Characters.Count > 0 && character.NameGOOD == Characters.ElementAt(0).NameGOOD) break;
+                    if (character.IsValid())
                     {
-						Logger.Info("Prevented {0} duplicate scan", character.NameGOOD);
+                        if (!scanned.Contains(character.NameGOOD))
+                        {
+                            Characters.Add(character);
+                            UserInterface.IncrementCharacterCount();
+                            counter++;
+                            Logger.Info("Scanned {0} successfully", character.NameGOOD);
+                            if (Characters.Count == 1) first = character.NameGOOD;
+                        }
+                        else
+                        {
+                            Logger.Info("Prevented {0} duplicate scan", character.NameGOOD);
+                        }
                     }
-				}
-                else
-				{
-					string error = "";
-					if (!character.HasValidName()) error += "Invalid character name\n";
-					if (!character.HasValidLevel()) error += "Invalid level\n";
-					if (!character.HasValidElement()) error += "Invalid element\n";
-					if (!character.HasValidConstellation()) error += "Invalid constellation\n";
-					if (!character.HasValidTalents()) error += "Invalid talents\n";
-					Logger.Error("Failed to scan character\n" + error + character);
-				}
+                    else
+                    {
+                        string error = "";
+                        if (!character.HasValidName()) error += "Invalid character name\n";
+                        if (!character.HasValidLevel()) error += "Invalid level\n";
+                        if (!character.HasValidElement()) error += "Invalid element\n";
+                        if (!character.HasValidConstellation()) error += "Invalid constellation\n";
+                        if (!character.HasValidTalents()) error += "Invalid talents\n";
+                        Logger.Error("Failed to scan character\n" + error + character);
+                    }
+                }
 
-				Navigation.SelectNextCharacter();
+                Navigation.SelectNextCharacter();
 				UserInterface.ResetCharacterDisplay();
 
-				if (++viewed > 3 && Characters.Count < 1) break;
+				if ((++viewed > 3 && Characters.Count < 1) || (NumOfCharToScan !=0 && counter >= NumOfCharToScan)) break;
 			}
 
 			// Childe passive buff fix
@@ -92,7 +104,13 @@ namespace InventoryKamera
 			// Scan the Name and element of Character. Attempt 75 times max.
 			ScanNameAndElement(ref name, ref element);
 
-			if (string.IsNullOrWhiteSpace(name))
+			if(name == "Manequin1" || name == "Manequin2")
+			{
+                character.NameGOOD = name;
+				return character;
+            }
+
+            if (string.IsNullOrWhiteSpace(name))
 			{
 				if (string.IsNullOrWhiteSpace(name)) UserInterface.AddError("Could not determine character's name");
 				if (string.IsNullOrWhiteSpace(element)) UserInterface.AddError("Could not determine character's element");
@@ -144,23 +162,21 @@ namespace InventoryKamera
 						string talentLeveledAtConst3 = character.NameGOOD.Contains("Traveler")
                             ? (string)GenshinProcesor.Characters[name.ToLower()]["ConstellationOrder"][character.Element.ToLower()][0]
                             : (string)GenshinProcesor.Characters[name.ToLower()]["ConstellationOrder"][0];
+                        string talentLeveledAtConst5 = character.NameGOOD.Contains("Traveler")
+							? (string)GenshinProcesor.Characters[name.ToLower()]["ConstellationOrder"][character.Element.ToLower()][1]
+							: (string)GenshinProcesor.Characters[name.ToLower()]["ConstellationOrder"][1];
 
-                        // Scale down talents
-                        if (character.Constellation >= 5)
+						// Scale down talents
+						if (character.Constellation >= 3)
 						{
-							Logger.Info("{0} constellation 5+, adjusting scanned skill and burst levels", character.NameGOOD);
-							character.Talents["skill"] -= 3;
-							character.Talents["burst"] -= 3;
+							Logger.Info("{0} constellation 3+, adjusting scanned {1} level", character.NameGOOD, talentLeveledAtConst3);
+							character.Talents[talentLeveledAtConst3] -= 3;
 						}
-						else if (talentLeveledAtConst3 == "skill")
+
+						if (character.Constellation >= 5)
 						{
-							Logger.Info("{0} constellation 3+, adjusting scanned skill level", character.NameGOOD);
-							character.Talents["skill"] -= 3;
-						}
-						else
-						{
-							Logger.Info("{0} constellation 3+, adjusting scanned burst level", character.NameGOOD);
-							character.Talents["burst"] -= 3;
+                            Logger.Info("{0} constellation 5+, adjusting scanned {1} level", character.NameGOOD, talentLeveledAtConst5);
+                            character.Talents[talentLeveledAtConst5] -= 3;
 						}
 					}
 					else
@@ -451,10 +467,10 @@ namespace InventoryKamera
 			if (Navigation.GetAspectRatio() == new Size(8, 5)) yRef = 800.0;
 
 			Rectangle region =  new Rectangle(
-				x:		(int)((Navigation.IsNormal ? 0.0003 : 0) * Navigation.GetWidth() ),
-				y:		(int)((Navigation.IsNormal ? 0.1278 : 0) * Navigation.GetHeight() ),
-				width:	(int)((Navigation.IsNormal ? 0.2913 : 0) * Navigation.GetWidth() ),
-				height:	(int)((Navigation.IsNormal ? 0.0711 : 0) * Navigation.GetHeight() ));
+				x:		(int)((Navigation.IsNormal ? 0.0003 : 0.0003) * Navigation.GetWidth() ),
+				y:		(int)((Navigation.IsNormal ? 0.1278 : 0.1078) * Navigation.GetHeight() ),
+				width:	(int)((Navigation.IsNormal ? 0.2913 : 0.2913) * Navigation.GetWidth() ),
+				height:	(int)((Navigation.IsNormal ? 0.0711 : 0.0711) * Navigation.GetHeight() ));
 
 			for (int i = 0; i < 3; i++)
 			{
